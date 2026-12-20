@@ -1,15 +1,30 @@
 import styles from "./card.css";
 import { normalizeWord } from "./protocol";
-import type { CancelMessage, ExplainMessage, ExplainResult, LookupMessage, LookupResult, OpenMessage, Sense } from "./protocol";
+import { startUsage } from "./selection-usage";
+import type { CancelMessage, ExplainMessage, ExplainResult, ExplanationProvider, LookupMessage, LookupResult, OpenMessage, Sense } from "./protocol";
+
+declare const __ANKILINGO_PERSONAL__: boolean;
+declare const __ANKILINGO_CLOUD__: boolean;
+declare const __ANKILINGO_BETA__: boolean;
 
 const explanationErrors: Record<Exclude<ExplainResult["status"], "ok">, string> = {
-  unavailable: "Could not reach the local model. Check that Ollama is running on this Mac.",
-  access_denied: "Ollama blocked this extension. Add this extension’s origin to OLLAMA_ORIGINS and restart Ollama.",
-  model_missing: "The local model is missing. In a terminal, run ollama pull qwen3:4b-instruct.",
-  selection_too_long: "This selection is too long for the local model. Try a shorter section.",
-  cannot_simplify: "The local model did not return a simpler version. You can try again.",
-  timed_out: "The local model took too long. Wait a moment and try again.",
-  incomplete: "The local model reached its response limit. Try a shorter section.",
+  unavailable: __ANKILINGO_CLOUD__ ? "AnkiLingo is unavailable. Try again in a moment." : "Could not reach the local model. Check that Ollama is running on this Mac.",
+  access_denied: __ANKILINGO_CLOUD__ ? "AnkiLingo denied access." : "Ollama blocked this extension. Add this extension’s origin to OLLAMA_ORIGINS and restart Ollama.",
+  model_missing: __ANKILINGO_CLOUD__ ? "The explanation model is unavailable." : "The local model is missing. In a terminal, run ollama pull qwen3:4b-instruct.",
+  selection_too_long: "This selection is too long. Try a shorter section.",
+  cannot_simplify: "AnkiLingo did not return a simpler version. You can try again.",
+  timed_out: "The explanation took too long. Wait a moment and try again.",
+  incomplete: "The model reached its response limit. Try a shorter section.",
+  provider_changed: "The model changed. Reopen this card to use the current setting.",
+  cloud_setup_required: __ANKILINGO_PERSONAL__ ? "Enter your DeepSeek API key in AnkiLingo settings to enable cloud explanations for this Chrome session."
+    : __ANKILINGO_BETA__ ? "Add your beta token and enable cloud explanations in AnkiLingo settings."
+    : "Add your AnkiLingo access token and enable cloud explanations in AnkiLingo settings.",
+  cloud_key_invalid: __ANKILINGO_PERSONAL__ ? "DeepSeek rejected your API key. Check it in AnkiLingo settings."
+    : __ANKILINGO_CLOUD__ ? "Your AnkiLingo token was rejected. Check it in AnkiLingo settings."
+    : "DeepSeek rejected the API key. Edit it with ankilingo env, then run ankilingo deepseek.",
+  cloud_balance: "The DeepSeek API balance is too low. Check your account balance.",
+  cloud_rate_limit: __ANKILINGO_CLOUD__ && !__ANKILINGO_PERSONAL__ ? "AnkiLingo reached its request limit. Try again later." : "DeepSeek is receiving too many requests. Wait a moment and try again.",
+  cloud_unavailable: "DeepSeek is unavailable. Check your connection and try again.",
 };
 
 const frame = globalThis as typeof globalThis & { ankiLingoContentLoaded?: boolean };
@@ -21,7 +36,7 @@ if (!frame.ankiLingoContentLoaded) {
   chrome.runtime.onMessage.addListener((message: OpenMessage, sender, reply) => {
     if (sender.id !== chrome.runtime.id || message?.type !== "OPEN_CARD") return;
     if (message.menuSelection !== undefined && typeof message.menuSelection !== "string") return;
-    showSelection(message.menuSelection);
+    showSelection(message.menuSelection, message.provider === "deepseek" ? "deepseek" : "ollama");
     reply(true);
   });
 }
@@ -56,9 +71,10 @@ function selectionOnPage(menuSelection?: string): { text: string; range?: Range 
   return { text: pageText, range: selection.getRangeAt(0).cloneRange() };
 }
 
-function showSelection(menuSelection?: string) {
+function showSelection(menuSelection: string | undefined, provider: ExplanationProvider) {
   const { text, range } = selectionOnPage(menuSelection);
   const word = normalizeWord(text);
+  const cloud = provider === "deepseek";
   closeCard?.(false);
 
   const previousFocus = document.activeElement;
@@ -85,6 +101,7 @@ function showSelection(menuSelection?: string) {
 
   const events = new AbortController();
   const { signal } = events;
+  const usageSession = __ANKILINGO_CLOUD__ ? undefined : startUsage(text, word, range, signal);
   let activeRequest: string | undefined;
 
   function position() {
@@ -163,6 +180,7 @@ function showSelection(menuSelection?: string) {
       requestId,
       word: selectedWord,
       grantConsent,
+      usageSession,
     };
     let result: LookupResult;
     try {
@@ -226,11 +244,24 @@ function showSelection(menuSelection?: string) {
 
   function simplification(sense?: Sense) {
     const controls = element("div", "controls");
-    const simplify = button(sense ? "Explain more simply" : "Explain with local AI", "primary");
+    const initialLabel = cloud
+      ? sense ? "Explain more simply with DeepSeek" : "Explain with DeepSeek"
+      : sense ? "Explain more simply" : "Explain with local AI";
+    const simplify = button(initialLabel, "primary");
     const answer = element("div", "explanation");
-    const title = element("span", "label", "Local AI");
+    const providerLabel = cloud ? "DeepSeek" : "Local AI";
+    const title = element("span", "label", providerLabel);
     const answerText = element("p", "definition-text");
     const message = status("");
+    const settings = __ANKILINGO_CLOUD__ ? button("Open settings", "primary") : undefined;
+    if (settings) {
+      settings.hidden = true;
+      settings.onclick = () => {
+        void chrome.runtime.sendMessage({ type: "OPEN_OPTIONS" }).then((opened) => {
+          if (!opened) message.textContent = "Right-click the AnkiLingo icon and choose Options.";
+        }).catch(() => { message.textContent = "Right-click the AnkiLingo icon and choose Options."; });
+      };
+    }
     message.hidden = true;
     answer.setAttribute("aria-live", "polite");
     answer.append(title, answerText);
@@ -240,7 +271,8 @@ function showSelection(menuSelection?: string) {
       cancelActiveRequest();
       const requestId = startRequest();
       simplify.disabled = true;
-      message.textContent = "Explaining on this Mac…";
+      if (settings) settings.hidden = true;
+      message.textContent = cloud ? "Asking DeepSeek…" : "Explaining on this Mac…";
       message.hidden = false;
       position();
       const request: ExplainMessage = {
@@ -250,6 +282,9 @@ function showSelection(menuSelection?: string) {
         definition: sense?.definition,
         partOfSpeech: sense?.partOfSpeech,
         previous,
+        provider,
+        usageSession,
+        usageButton: sense || previous ? "simpler" : "initial",
       };
       let result: ExplainResult;
       try {
@@ -262,17 +297,23 @@ function showSelection(menuSelection?: string) {
       simplify.disabled = false;
       if (result?.status === "ok") {
         previous = result.text;
-        title.textContent = `Local AI · ${result.model}`;
+        title.textContent = `${providerLabel} · ${result.model}`;
         answerText.textContent = result.text;
         answer.hidden = false;
         message.hidden = true;
         simplify.textContent = "Explain more simply";
       } else {
-        message.textContent = explanationErrors[result?.status ?? "unavailable"];
+        const code = result?.status ?? (cloud ? "cloud_unavailable" : "unavailable");
+        message.textContent = cloud && code === "incomplete" ? "DeepSeek reached the response limit. Try a shorter section." : explanationErrors[code];
+        if (settings) settings.hidden = code !== "cloud_setup_required" && code !== "cloud_key_invalid";
       }
       position();
     };
+    if (cloud) controls.append(element("p", "message", __ANKILINGO_CLOUD__ && !__ANKILINGO_PERSONAL__
+      ? "AnkiLingo sends the selected text and any definition or previous explanation to DeepSeek through its server."
+      : "This sends the selected text and any dictionary definition or previous explanation to DeepSeek."));
     controls.append(answer, message, simplify);
+    if (settings) controls.append(settings);
     return controls;
   }
 

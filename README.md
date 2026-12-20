@@ -2,7 +2,27 @@
 
 Расширение для Google Chrome и Safari на Mac. Выделите слово, словосочетание, предложение или несколько абзацев. Выберите **Explain selection** в контекстном меню или нажмите иконку расширения. Для отдельного английского слова карточка показывает словарные значения. Для остальных выделений она показывает исходный текст.
 
-**Текущий этап — локальный прототип.** Для отдельного слова карточка запрашивает определение в Free Dictionary API после согласия. Объяснения генерирует Qwen3 4B Instruct через Ollama на Mac. Подключение DeepSeek запланировано после проверки прототипа. [Архитектура и схемы C4](ARCHITECTURE.md#2-архитектура-c4)
+Для отдельного слова карточка запрашивает определение в Free Dictionary API после согласия. Chrome-сборки используют DeepSeek для объяснений. [Архитектура и схемы C4](ARCHITECTURE.md#2-архитектура-c4)
+
+## Сборки Chrome
+
+```sh
+npm ci
+npm run check
+npm run build
+npm run build:personal
+```
+
+| Команда | Папка | Объяснения |
+| --- | --- | --- |
+| `npm run build` | `dist/chrome` | API AnkiLingo на VPS, токен AnkiLingo |
+| `npm run build:personal` | `dist/chrome-personal` | Прямой запрос к DeepSeek, личный API-ключ |
+
+Для личной сборки откройте `chrome://extensions`, включите режим разработчика и выберите **Загрузить распакованное расширение** → `dist/chrome-personal`. В параметрах **AnkiLingo Personal** введите ключ DeepSeek и включите облачные объяснения. Chrome хранит ключ в памяти до перезапуска браузера. Чтобы обновить личную версию, пересоберите её и нажмите **Обновить** на карточке расширения.
+
+Для закрытой беты в магазине сохранена команда `npm run build:beta` с выводом в `dist/chrome-beta`.
+
+## Локальный прототип с Ollama
 
 ```mermaid
 flowchart LR
@@ -17,15 +37,11 @@ flowchart LR
     R --> E
 ```
 
-## Локальная сборка
-
 ```sh
-npm ci
-npm run check
-npm run build
+npm run build:local
 ```
 
-- **Chrome.** Откройте `chrome://extensions`, включите режим разработчика и загрузите папку `dist/chrome` через **Load unpacked**.
+- **Chrome.** Откройте `chrome://extensions`, включите режим разработчика и загрузите папку `dist/chrome-local` через **Load unpacked**.
 - **Safari на Mac.** В настройках Safari откройте вкладку **Developer** и выберите **Add Temporary Extension…**, затем папку `dist/safari`. Вкладка появляется после включения функций веб-разработчика. [Инструкция Apple](https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension)
 
 ### Запуск Ollama для Chrome

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AnkiLingo BETA settings</title>
+  <link rel="stylesheet" href="options.css">
+  <script defer src="options.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="icon.png" width="44" height="44" alt="">
+      <h1>AnkiLingo BETA</h1>
+    </header>
+    <form>
+      <label class="field" for="token">Beta access token</label>
+      <input id="token" type="password" autocomplete="off" spellcheck="false" maxlength="128" placeholder="Paste your beta token">
+      <label class="consent">
+        <input id="consent" type="checkbox">
+        <span>Enable cloud explanations. When I ask for an explanation, send the selection and any dictionary definition or previous explanation through the AnkiLingo server to DeepSeek.</span>
+      </label>
+      <div class="actions">
+        <button id="save" type="submit" disabled>Save settings</button>
+        <button id="remove" type="button" class="secondary" disabled>Remove token</button>
+      </div>
+      <p id="feedback" role="status" aria-live="polite"></p>
+    </form>
+    <a href="privacy.html">Beta privacy policy</a>
+  </main>
+</body>
+</html>

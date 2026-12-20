@@ -1,10 +1,13 @@
 {
   "name": "ankilingo",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
+    "build:beta": "node scripts/build.mjs --beta",
+    "build:personal": "node scripts/build.mjs --personal",
+    "build:local": "node scripts/build.mjs --local",
     "check": "tsc --noEmit"
   },
   "devDependencies": {

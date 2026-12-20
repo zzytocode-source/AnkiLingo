@@ -1,3 +1,10 @@
 /dist/
 /node_modules/
 /.local-research/
+.DS_Store
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.token

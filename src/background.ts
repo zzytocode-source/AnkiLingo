@@ -1,7 +1,11 @@
 import { lookupDictionary } from "./dictionary";
 import { explainSelection } from "./ollama";
+import { explainSelection as explainCloud } from "./cloud-explain";
 import { normalizeWord } from "./protocol";
-import type { ExplainMessage, LookupMessage, LookupResult, OpenMessage } from "./protocol";
+import type { ExplainMessage, LookupMessage, LookupResult, OpenMessage, UsageMessage } from "./protocol";
+import { activeProvider, recordUsage, validSession } from "./usage";
+
+declare const __ANKILINGO_CLOUD__: boolean;
 
 const menuId = "explain-selected-word";
 const consentKey = "dictionaryLookupAllowed";
@@ -34,12 +38,12 @@ async function openCard(tabId: number | undefined, menuSelection?: string) {
   const opening = Symbol();
   openingCards.set(tabId, opening);
   try {
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      files: ["content.js"],
-    });
+    const [, provider] = await Promise.all([
+      chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] }),
+      __ANKILINGO_CLOUD__ ? "deepseek" as const : activeProvider(),
+    ]);
     if (openingCards.get(tabId) !== opening) return;
-    const message: OpenMessage = { type: "OPEN_CARD", menuSelection };
+    const message: OpenMessage = { type: "OPEN_CARD", menuSelection, provider };
     await chrome.tabs.sendMessage(tabId, message, { frameId: 0 });
     if (openingCards.get(tabId) === opening) await setActionStatus(tabId, false);
   } catch {
@@ -63,23 +67,62 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
   const tabId = sender.tab?.id;
   if (sender.id !== chrome.runtime.id || (sender.frameId ?? 0) !== 0 || tabId === undefined) return;
   if (!message || typeof message !== "object" || !("type" in message)) return;
+  const page = sender.url ?? sender.tab?.url;
 
+  if (__ANKILINGO_CLOUD__ && message.type === "OPEN_OPTIONS") {
+    void chrome.runtime.openOptionsPage().then(() => reply(true), () => reply(false));
+    return true;
+  }
+  if (!__ANKILINGO_CLOUD__ && isUsage(message)) {
+    const fields = message.event === "open"
+      ? { kind: message.kind, label: message.label, words: message.words }
+      : { activeMs: message.activeMs };
+    void recordUsage(message.session, message.event, fields, page).then(() => reply(true));
+    return true;
+  }
   if (message.type === "CANCEL" && "requestId" in message) {
     const current = activeRequests.get(tabId);
     if (current && current.requestId === message.requestId) current.controller.abort();
     return;
   }
   if (isLookup(message)) {
-    void handleRequest(tabId, message.requestId, 4000, (signal) => lookup(message, signal))
+    void handleRequest(tabId, message.requestId, 4000, (signal) => lookup(message, signal, page))
       .then(reply, () => reply({ status: "unavailable" }));
     return true;
   }
   if (isExplain(message)) {
-    void handleRequest(tabId, message.requestId, 25_000, (signal) => explainSelection(message, signal))
-      .then(reply, () => reply({ status: "unavailable" }));
+    if (!__ANKILINGO_CLOUD__) {
+      const button = message.usageButton === "simpler" ? "simpler" : "initial";
+      void recordUsage(message.usageSession, "model_click", { requestId: message.requestId, button }, page);
+    }
+    const explain = __ANKILINGO_CLOUD__ ? explainCloud : explainSelection;
+    void handleRequest(tabId, message.requestId, 25_000, (signal) => explain(message, signal))
+      .then((result) => {
+        if (!__ANKILINGO_CLOUD__) {
+          void recordUsage(message.usageSession, "model_result", {
+            requestId: message.requestId,
+            status: result.status,
+            tokens: result.tokens,
+            provider: message.provider ?? "ollama",
+          }, page);
+        }
+        reply(result);
+      }, () => reply({ status: "unavailable" }));
     return true;
   }
 });
+
+function isUsage(message: object): message is UsageMessage {
+  const request = message as Partial<UsageMessage>;
+  if (request.type !== "USAGE" || !validSession(request.session)) return false;
+  if (request.event === "open") {
+    return typeof request.words === "number" && Number.isSafeInteger(request.words) && request.words >= 1
+      && ["word", "phrase", "sentence", "paragraph", "paragraphs"].includes(request.kind ?? "")
+      && (request.label === undefined || (typeof request.label === "string" && request.label.length <= 100));
+  }
+  return request.event === "active" && typeof request.activeMs === "number"
+    && Number.isSafeInteger(request.activeMs) && request.activeMs >= 0;
+}
 
 function isLookup(message: object): message is LookupMessage {
   return "type" in message && message.type === "LOOKUP"
@@ -93,6 +136,7 @@ function isExplain(message: object): message is ExplainMessage {
   return request.type === "EXPLAIN"
     && typeof request.requestId === "string" && request.requestId.length <= 64
     && typeof request.text === "string"
+    && (request.provider === undefined || request.provider === "ollama" || request.provider === "deepseek")
     && [request.definition, request.partOfSpeech, request.previous].every(
       (value) => value === undefined || typeof value === "string",
     );
@@ -116,7 +160,7 @@ async function handleRequest<Result>(
   }
 }
 
-async function lookup(message: LookupMessage, signal: AbortSignal): Promise<LookupResult> {
+async function lookup(message: LookupMessage, signal: AbortSignal, page?: string): Promise<LookupResult> {
   const word = normalizeWord(message.word);
   if (!word) return { status: "not_found" };
   if (message.grantConsent) {
@@ -125,5 +169,9 @@ async function lookup(message: LookupMessage, signal: AbortSignal): Promise<Look
     const settings = await chrome.storage.local.get(consentKey);
     if (settings[consentKey] !== true) return { status: "consent_required" };
   }
-  return lookupDictionary(word, signal);
+  const result = await lookupDictionary(word, signal);
+  if (!__ANKILINGO_CLOUD__) {
+    void recordUsage(message.usageSession, "dictionary", { requestId: message.requestId, status: result.status }, page);
+  }
+  return result;
 }
